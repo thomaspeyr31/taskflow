@@ -7,11 +7,11 @@ long-lived credentials.
 
 - An IAM **OIDC identity provider** pointing at `token.actions.githubusercontent.com`.
 - An IAM **role** (`taskflow-github-actions`) with a trust policy that only
-  accepts tokens coming from this exact repo (`<owner>/<repo>`) on the `main`
-  branch or on pull requests.
+  accepts tokens coming from this exact repo (`<owner>/<repo>`), from pull
+  requests or from the `dev` environment used by the deploy job.
 - An inline policy on the role granting just what the pipeline needs:
-  Terraform state (S3 + DynamoDB), ECR push, ECS update, and the AWS resources
-  the modules manage.
+  Terraform state (S3 + DynamoDB), the AWS services the modules use (in one
+  region), and the two `taskflow-dev-*` IAM roles. No `iam:*`.
 
 ## Run it
 

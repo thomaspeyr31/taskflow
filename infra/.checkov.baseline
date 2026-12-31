@@ -1,22 +1,6 @@
 {
     "failed_checks": [
         {
-            "file": "/bootstrap-ci/main.tf",
-            "findings": [
-                {
-                    "resource": "aws_iam_policy_document.permissions",
-                    "check_ids": [
-                        "CKV_AWS_107",
-                        "CKV_AWS_108",
-                        "CKV_AWS_109",
-                        "CKV_AWS_110",
-                        "CKV_AWS_111",
-                        "CKV_AWS_356"
-                    ]
-                }
-            ]
-        },
-        {
             "file": "/modules/compute/main.tf",
             "findings": [
                 {

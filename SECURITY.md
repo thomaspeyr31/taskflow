@@ -16,7 +16,7 @@ if one of them fails.
 | Infrastructure-as-Code scan | Checkov (pinned version) | the Terraform code introduces a misconfiguration that is not in the reviewed baseline |
 | Secret scan | Gitleaks (full git history) | an API key, token, private key or password is found in any commit |
 | Container image scan | Trivy | the image has a HIGH or CRITICAL vulnerability that already has a fix |
-| Cloud access | GitHub OIDC | — no long-lived AWS keys exist; only `main` and pull requests of this repository can assume the CI role |
+| Cloud access | GitHub OIDC | — no long-lived AWS keys exist; only pull requests and the `dev` environment of this repository can assume the CI role |
 
 Dependabot opens weekly update pull requests for npm packages, the Docker base
 image and GitHub Actions; each one goes through the same checks.
@@ -35,7 +35,7 @@ known remediation for a production environment.
 |------|-------------------|-----|------------------------|
 | Transport | ALB listens on HTTP only, no WAF | No domain or certificate for a throwaway environment | ACM certificate, HTTPS listener with TLS 1.2+, HTTP→HTTPS redirect, AWS WAF |
 | Network | ECS tasks run in public subnets with a public IP | Avoids the cost of a NAT gateway; inbound traffic is still limited to the ALB by security group | Private subnets with NAT gateway or VPC endpoints |
-| CI permissions | The deploy role has broad service permissions on `*` | Terraform must create IAM, network and compute resources; the role can only be assumed from this repository | Scope actions to project ARNs or tags and add an IAM permissions boundary |
+| CI permissions | The CI role has full access to EC2, ECR, ECS, ELB, RDS and CloudWatch Logs, in the project's region only. On IAM it can only manage roles named `taskflow-dev-*`, but it still writes their inline policies. Pull requests (plan) use the same role | Terraform creates and destroys the whole stack; the role can only be assumed from this repository | IAM permissions boundary on the ECS roles, separate read-only role for `plan` |
 | Images | ECR tags are mutable | The pipeline moves a `latest` pointer; deployments always use the immutable commit-SHA tag | Immutable tags, deploy by digest |
 | Encryption | AWS-managed keys instead of customer-managed KMS keys (ECR, CloudWatch Logs, Secrets Manager) | Data is encrypted at rest; a CMK adds cost and key management | Customer-managed KMS keys with rotation |
 | Logging and monitoring | No VPC flow logs, ALB access logs, RDS logs, Performance Insights or Container Insights; short log retention | Cost in `dev` | Enable them and keep logs for at least one year |
@@ -58,4 +58,4 @@ Review the diff of `infra/.checkov.baseline` in the pull request.
 
 Please do not open a public issue. Use GitHub's
 [private vulnerability reporting](https://github.com/thomaspeyr31/taskflow/security/advisories/new) or email
-thomassspe@gmail.com.
+thomas@peyrusaubes.com.

@@ -48,8 +48,9 @@ resource "aws_iam_openid_connect_provider" "github" {
   thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
 }
 
-# Trust policy: only this repo, and only branches/PRs (not arbitrary refs), can
-# assume this role. The "sub" condition is the security gate — without it ANY
+# Trust policy: only this repo, and only its pull requests (plan) and its "dev"
+# environment (deploy), can assume this role. When a job uses an environment,
+# GitHub puts the environment in "sub" instead of the branch. The "sub" condition is the security gate — without it ANY
 # repository could assume the role.
 data "aws_iam_policy_document" "trust" {
   statement {
@@ -69,7 +70,7 @@ data "aws_iam_policy_document" "trust" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_owner}/${var.github_repo}:ref:refs/heads/main",
+        "repo:${var.github_owner}/${var.github_repo}:environment:dev",
         "repo:${var.github_owner}/${var.github_repo}:pull_request",
       ]
     }
@@ -82,79 +83,105 @@ resource "aws_iam_role" "github_actions" {
   assume_role_policy = data.aws_iam_policy_document.trust.json
 }
 
-# Permissions granted to the CI role. Scoped to what the pipeline actually does:
-# - manage Terraform state (S3 bucket + DynamoDB lock)
-# - push images to ECR
-# - read account info
-# - manage the resources Terraform creates (broad enough but limited to project)
+data "aws_caller_identity" "current" {}
+
+locals {
+  account_id = data.aws_caller_identity.current.account_id
+  # Every resource of the dev environment is named with this prefix.
+  prefix = "taskflow-dev"
+}
+
+# Permissions granted to the CI role, limited to what the pipeline does.
 data "aws_iam_policy_document" "permissions" {
-  # Terraform state in S3
   statement {
-    actions = [
-      "s3:ListBucket",
-      "s3:GetBucketVersioning",
-    ]
+    sid       = "TerraformStateBucket"
+    actions   = ["s3:ListBucket"]
     resources = ["arn:aws:s3:::${var.state_bucket}"]
   }
 
   statement {
-    actions = [
-      "s3:GetObject",
-      "s3:PutObject",
-      "s3:DeleteObject",
-    ]
+    sid       = "TerraformStateObjects"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["arn:aws:s3:::${var.state_bucket}/*"]
   }
 
-  # State lock
   statement {
+    sid = "TerraformStateLock"
     actions = [
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:DeleteItem",
       "dynamodb:DescribeTable",
     ]
-    resources = ["arn:aws:dynamodb:*:*:table/${var.state_lock_table}"]
+    resources = ["arn:aws:dynamodb:${var.aws_region}:${local.account_id}:table/${var.state_lock_table}"]
   }
 
-  # ECR push (the build job needs this; Terraform doesn't push images itself)
+  # Services Terraform manages, in the project's region only. Many of their
+  # actions (Describe*, Create*) do not support a narrower resource than "*".
   statement {
+    sid = "ProjectServicesInRegion"
     actions = [
-      "ecr:GetAuthorizationToken",
+      "ec2:*",
+      "ecr:*",
+      "ecs:*",
+      "elasticloadbalancing:*",
+      "logs:*",
+      "rds:*",
     ]
     resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.aws_region]
+    }
   }
 
   statement {
+    sid       = "ProjectSecrets"
+    actions   = ["secretsmanager:*"]
+    resources = ["arn:aws:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.prefix}/*"]
+  }
+
+  # IAM: only the two ECS roles of the project. The CI role itself is named
+  # "taskflow-github-actions", so it cannot change its own permissions.
+  statement {
+    sid = "ProjectRoles"
     actions = [
-      "ecr:BatchCheckLayerAvailability",
-      "ecr:CompleteLayerUpload",
-      "ecr:InitiateLayerUpload",
-      "ecr:PutImage",
-      "ecr:UploadLayerPart",
-      "ecr:DescribeRepositories",
-      "ecr:DescribeImages",
+      "iam:CreateRole",
+      "iam:DeleteRole",
+      "iam:GetRole",
+      "iam:UpdateRole",
+      "iam:UpdateAssumeRolePolicy",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "iam:ListRoleTags",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+      "iam:GetRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:DeleteRolePolicy",
     ]
-    resources = ["*"]
+    resources = ["arn:aws:iam::${local.account_id}:role/${local.prefix}-*"]
   }
 
-  # Force redeploys after a new image is pushed
+  # The only managed policy that can be attached is the standard ECS one, so
+  # the CI cannot attach AdministratorAccess to a role.
   statement {
-    actions = [
-      "ecs:UpdateService",
-      "ecs:DescribeServices",
-      "ecs:DescribeTaskDefinition",
-      "ecs:RegisterTaskDefinition",
-      "ecs:DescribeClusters",
-    ]
-    resources = ["*"]
+    sid       = "AttachEcsExecutionPolicyOnly"
+    actions   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+    resources = ["arn:aws:iam::${local.account_id}:role/${local.prefix}-*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "iam:PolicyARN"
+      values   = ["arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"]
+    }
   }
 
-  # The CI role must be able to call iam:PassRole on the ECS execution/task
-  # roles when registering new task definitions.
   statement {
+    sid       = "PassRolesToEcsTasksOnly"
     actions   = ["iam:PassRole"]
-    resources = ["*"]
+    resources = ["arn:aws:iam::${local.account_id}:role/${local.prefix}-*"]
     condition {
       test     = "StringEquals"
       variable = "iam:PassedToService"
@@ -162,21 +189,20 @@ data "aws_iam_policy_document" "permissions" {
     }
   }
 
-  # Broad permissions for Terraform to manage the rest of the stack.
-  # In a real production setup this would be scoped tighter — here it
-  # allows the school project to iterate freely.
+  # AWS creates these roles the first time each service is used in an account.
   statement {
-    actions = [
-      "ec2:*",
-      "rds:*",
-      "secretsmanager:*",
-      "logs:*",
-      "elasticloadbalancing:*",
-      "iam:*",
-      "ecr:*",
-      "ecs:*",
-    ]
-    resources = ["*"]
+    sid       = "ServiceLinkedRoles"
+    actions   = ["iam:CreateServiceLinkedRole"]
+    resources = ["arn:aws:iam::${local.account_id}:role/aws-service-role/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values = [
+        "ecs.amazonaws.com",
+        "elasticloadbalancing.amazonaws.com",
+        "rds.amazonaws.com",
+      ]
+    }
   }
 }
 
