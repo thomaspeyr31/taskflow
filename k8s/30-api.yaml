@@ -1,0 +1,97 @@
+# L'API TaskFlowqqqux copies identiques derrière un Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskflow-api
+  namespace: taskflow
+  labels:
+    app: taskflow-api
+spec:
+  type: ClusterIP # accessible seulement depuis le cluster
+  selector:
+    app: taskflow-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: taskflow-api
+  namespace: taskflow
+  labels:
+    app: taskflow-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: taskflow-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # jamais moins de 3 copies pendant une mise à jour
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: taskflow-api
+    spec:
+      serviceAccountName: taskflow-api
+      automountServiceAccountToken: false
+      # L'API s'arrête seule dès qu'elle reçoit SIGTERM (src/index.js) : 10 s suffisent.
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        # Numéro obligatoire : l'image déclare "USER app", et Kubernetes ne peut
+        # pas vérifier qu'un nom ne correspond pas à root.
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: taskflow-api:1.0.0
+          imagePullPolicy: IfNotPresent # image chargée à la main dans kind
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: DB_HOST
+              value: taskflow-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: taskflow
+            - name: DB_NAME
+              value: taskflow
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskflow-db
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe: # prêt à recevoir du trafic ?
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe: # bloqué ? alors on redémarre
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
