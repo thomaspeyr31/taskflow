@@ -204,12 +204,11 @@ resource "aws_ecs_service" "this" {
     container_port   = var.container_port
   }
 
-  # CI updates the task definition via the AWS CLI ("aws ecs update-service
-  # --force-new-deployment"). Without this lifecycle rule, the next Terraform
-  # run would revert the deployment back to the task def revision recorded in
-  # state.
+  # desired_count can be changed by hand or by autoscaling without Terraform
+  # reverting it. The task definition is NOT ignored: each new image tag creates
+  # a new revision, and pointing the service at it is what deploys the image.
   lifecycle {
-    ignore_changes = [task_definition, desired_count]
+    ignore_changes = [desired_count]
   }
 
   depends_on = [aws_lb_listener.http]
