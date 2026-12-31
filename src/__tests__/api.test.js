@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const { Client } = require('pg');
 const { createApp } = require('../app');
 const { pool, initSchema } = require('../db');
 
@@ -90,4 +91,40 @@ test('DELETE /tasks/:id removes a task', async () => {
 
   const lookup = await fetch(`${baseUrl}/tasks/${created.id}`, { method: 'PUT' });
   assert.equal(lookup.status, 404);
+});
+
+test('POST /tasks without a body returns 400', async () => {
+  const res = await fetch(`${baseUrl}/tasks`, { method: 'POST' });
+  assert.equal(res.status, 400);
+});
+
+test('POST /tasks with malformed JSON returns 400', async () => {
+  const res = await fetch(`${baseUrl}/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{oops',
+  });
+  assert.equal(res.status, 400);
+});
+
+test('invalid ids return 400', async () => {
+  for (const id of ['abc', '0', '99999999999']) {
+    const res = await fetch(`${baseUrl}/tasks/${id}`, { method: 'PUT' });
+    assert.equal(res.status, 400, `id ${id}`);
+  }
+});
+
+test('the API survives a lost database connection', async () => {
+  // Make sure an idle connection exists, then have PostgreSQL cut it.
+  await pool.query('SELECT 1');
+  const admin = new Client(pool.options);
+  await admin.connect();
+  await admin.query(
+    'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()'
+  );
+  await admin.end();
+  while (pool.totalCount > 0) await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const res = await fetch(`${baseUrl}/tasks`);
+  assert.equal(res.status, 200);
 });

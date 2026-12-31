@@ -60,7 +60,7 @@ is deliberately simplified in this `dev` environment.
 
 | Layer | Tech |
 |-------|------|
-| API | Node.js 20, Express |
+| API | Node.js 26, Express 5 |
 | Database | PostgreSQL 16 |
 | Container | Docker (multi-stage, non-root runtime) |
 | Infrastructure | Terraform (modular) on AWS |
@@ -147,7 +147,7 @@ Environment variables (see `.env.example`):
 ```
 infra/
 ├── bootstrap/        # one-shot: create the S3 + DynamoDB remote-state backend
-├── bootstrap-ci/     # one-shot: GitHub OIDC role + ECR (CI prerequisites)
+├── bootstrap-ci/     # one-shot: GitHub OIDC role (CI prerequisite)
 ├── modules/
 │   ├── network/      # VPC, public/private subnets, security groups
 │   ├── database/     # RDS Postgres + credentials in Secrets Manager
@@ -164,7 +164,7 @@ out-of-band, **once per AWS account**:
 ```bash
 export AWS_REGION=eu-west-3
 cd infra/bootstrap     && ./create-backend.sh   # S3 state bucket + DynamoDB lock
-cd ../bootstrap-ci     && terraform init && terraform apply   # OIDC role + ECR
+cd ../bootstrap-ci     && terraform init && terraform apply   # OIDC role
 ```
 
 See [`infra/bootstrap/README.md`](infra/bootstrap/README.md) and
@@ -196,12 +196,18 @@ authenticates to AWS via **OIDC** (no long-lived credentials):
    the reviewed baseline (see [SECURITY.md](SECURITY.md)).
 3. **security-secrets** — scan the whole git history with Gitleaks; any
    committed key, token or password fails the pipeline.
-4. **build** — build the Docker image, scan it with Trivy (fails on fixable
-   HIGH/CRITICAL vulnerabilities), then push the scanned image to ECR (tagged
-   with the commit SHA + `latest`). Runs only if all previous jobs pass.
+4. **build** — build the Docker image and scan it with Trivy (fails on fixable
+   HIGH/CRITICAL vulnerabilities). Runs only if all previous jobs pass.
 5. **plan** — *on pull requests*: `terraform plan` posted back as a PR comment.
-6. **deploy** — *on push to `main`*: `terraform apply` with the new image, then
-   force a new ECS rollout and wait for the service to stabilize.
+6. **deploy** — *on push to `main`*: push the scanned image to ECR (tagged with
+   the commit SHA + `latest`), `terraform apply` with that image, then wait for
+   the ECS service to stabilize.
+
+**plan** and **deploy** are skipped unless the repository variable `AWS_ENABLED`
+is `true`. Tests and scans need no AWS account and cost nothing.
+
+GitHub Actions are pinned by commit SHA: a hijacked tag cannot change the code
+that runs in the pipeline.
 
 Dependabot proposes weekly updates for npm packages, the Docker base image and
 GitHub Actions.
@@ -210,6 +216,7 @@ GitHub Actions.
 
 | Kind | Name | Purpose |
 |------|------|---------|
+| Variable | `AWS_ENABLED` | `true` to run the plan and deploy jobs (**creates billed AWS resources**) |
 | Variable | `AWS_ROLE_ARN` | IAM role assumed via OIDC (from `bootstrap-ci`) |
 | Environment | `dev` | Gates the deploy job |
 

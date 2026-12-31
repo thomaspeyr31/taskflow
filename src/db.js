@@ -8,6 +8,12 @@ const pool = new Pool({
   database: process.env.DB_NAME || 'taskflow',
 });
 
+// An idle connection can drop at any time (database restart, failover). Without
+// this listener, Node treats the event as fatal and the whole API stops.
+pool.on('error', (err) => {
+  console.error('Idle database connection lost:', err.message);
+});
+
 async function initSchema() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tasks (

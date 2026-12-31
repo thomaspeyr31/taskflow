@@ -10,8 +10,16 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Major Node versions are chosen by hand: only even ones become LTS.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # One pull request for all actions instead of one each.
+      actions:
+        patterns: ["*"]

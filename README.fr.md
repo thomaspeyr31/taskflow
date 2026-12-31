@@ -51,7 +51,7 @@ Les security groups chaînent les couches : seul l'ALB peut joindre les conteneu
 
 | Couche | Technologie |
 |--------|-------------|
-| API | Node.js 20, Express |
+| API | Node.js 26, Express 5 |
 | Base de données | PostgreSQL 16 |
 | Conteneur | Docker (multi-étapes, exécution sans root) |
 | Infrastructure | Terraform (modulaire) sur AWS |
@@ -136,7 +136,7 @@ Variables d'environnement (voir `.env.example`) :
 ```
 infra/
 ├── bootstrap/        # une seule fois : backend d'état distant S3 + DynamoDB
-├── bootstrap-ci/     # une seule fois : rôle OIDC GitHub + ECR (prérequis CI)
+├── bootstrap-ci/     # une seule fois : rôle OIDC GitHub (prérequis CI)
 ├── modules/
 │   ├── network/      # VPC, subnets publics/privés, security groups
 │   ├── database/     # RDS Postgres + identifiants dans Secrets Manager
@@ -152,7 +152,7 @@ Terraform ne peut pas gérer le backend qui stocke son propre état : il est don
 ```bash
 export AWS_REGION=eu-west-3
 cd infra/bootstrap     && ./create-backend.sh   # bucket S3 d'état + verrou DynamoDB
-cd ../bootstrap-ci     && terraform init && terraform apply   # rôle OIDC + ECR
+cd ../bootstrap-ci     && terraform init && terraform apply   # rôle OIDC
 ```
 
 Détails dans [`infra/bootstrap/README.md`](infra/bootstrap/README.md) et [`infra/bootstrap-ci/README.md`](infra/bootstrap-ci/README.md).
@@ -177,9 +177,13 @@ Sorties utiles : `alb_dns_name` (URL publique de l'API), `ecr_repository_url`, `
 1. **test** — audite les dépendances de production (`npm audit`), puis lance les tests de l'API sur un conteneur Postgres de service.
 2. **security-iac** — scanne le code Terraform avec Checkov. Le rapport complet est publié dans l'onglet Security ; le job échoue sur toute anomalie absente de la baseline validée (voir [SECURITY.md](SECURITY.md)).
 3. **security-secrets** — scanne tout l'historique git avec Gitleaks ; une clé, un jeton ou un mot de passe commité fait échouer le pipeline.
-4. **build** — construit l'image Docker, la scanne avec Trivy (échec sur une vulnérabilité HIGH/CRITICAL corrigeable), puis pousse l'image vérifiée sur ECR (taguée avec le SHA du commit + `latest`). Ne s'exécute que si tous les jobs précédents réussissent.
+4. **build** — construit l'image Docker et la scanne avec Trivy (échec sur une vulnérabilité HIGH/CRITICAL corrigeable). Ne s'exécute que si tous les jobs précédents réussissent.
 5. **plan** — *sur les pull requests* : `terraform plan` publié en commentaire de la PR.
-6. **deploy** — *sur push vers `main`* : `terraform apply` avec la nouvelle image, puis nouveau déploiement ECS forcé et attente de la stabilisation du service.
+6. **deploy** — *sur push vers `main`* : pousse l'image vérifiée sur ECR (taguée avec le SHA du commit + `latest`), lance `terraform apply` avec cette image, puis attend la stabilisation du service ECS.
+
+**plan** et **deploy** sont ignorés tant que la variable de dépôt `AWS_ENABLED` ne vaut pas `true`. Les tests et les scans ne demandent aucun compte AWS et ne coûtent rien.
+
+Les GitHub Actions sont figées par SHA de commit : un tag détourné ne peut pas changer le code exécuté par le pipeline.
 
 Dependabot propose chaque semaine les mises à jour des paquets npm, de l'image Docker de base et des GitHub Actions.
 
@@ -189,6 +193,7 @@ Les risques volontairement acceptés dans l'environnement `dev` (HTTP sans TLS, 
 
 | Type | Nom | Rôle |
 |------|-----|------|
+| Variable | `AWS_ENABLED` | `true` pour lancer plan et deploy (**crée des ressources AWS payantes**) |
 | Variable | `AWS_ROLE_ARN` | Rôle IAM assumé via OIDC (créé par `bootstrap-ci`) |
 | Environnement | `dev` | Contrôle le job de déploiement |
 
