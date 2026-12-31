@@ -4,6 +4,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY src ./src
+# COPY keeps the permissions of the host files. Make them readable by any user,
+# because Kubernetes runs the image with its own user id.
+RUN chmod -R a+rX package.json src
 
 # --- runtime stage ---
 FROM node:26-alpine AS runtime

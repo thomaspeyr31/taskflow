@@ -9,7 +9,8 @@ TaskFlow est une petite API REST de gestion de tâches qui sert à montrer comme
 - une image de conteneur durcie, exécutée sans root ;
 - un pipeline CI/CD qui teste et analyse chaque changement avant tout déploiement ;
 - un code Terraform modulaire pour AWS (ECS Fargate, RDS, ALB), avec OIDC à la place de clés statiques ;
-- un déploiement Kubernetes local avec pods restreints, RBAC et règles réseau.
+- un déploiement Kubernetes local avec pods restreints, RBAC et règles réseau ;
+- une supervision avec Prometheus et un tableau de bord Grafana versionné.
 
 ## Sommaire
 
@@ -17,6 +18,7 @@ TaskFlow est une petite API REST de gestion de tâches qui sert à montrer comme
 - [Démarrage rapide](#démarrage-rapide)
 - [API](#api)
 - [Kubernetes](#kubernetes)
+- [Supervision](#supervision)
 - [AWS](#aws)
 - [Pipeline CI/CD](#pipeline-cicd)
 - [Sécurité](#sécurité)
@@ -58,6 +60,7 @@ flowchart LR
 | Base de données | PostgreSQL 16 |
 | Conteneur | Docker, construction multi-étapes, utilisateur non root |
 | Orchestration | Kubernetes (kind) en local, ECS Fargate sur AWS |
+| Supervision | Prometheus, Grafana |
 | Infrastructure as Code | Terraform, état distant sur S3 avec verrou DynamoDB |
 | CI/CD | GitHub Actions |
 | Outils de sécurité | npm audit, Checkov, Gitleaks, Trivy, Dependabot |
@@ -109,6 +112,7 @@ La configuration passe par des variables d'environnement :
 | `DB_USER` | `taskflow` |
 | `DB_PASSWORD` | `taskflow` |
 | `DB_NAME` | `taskflow` |
+| `METRICS_PORT` | non défini, métriques désactivées |
 
 ## Kubernetes
 
@@ -122,6 +126,26 @@ Le dossier [`k8s/`](k8s) fait tourner trois copies de l'API et un StatefulSet Po
 | Secrets | Mot de passe de la base généré au déploiement, jamais commité |
 
 L'installation et les vérifications sont décrites dans [k8s/README.md](k8s/README.md#en-français).
+
+## Supervision
+
+Prometheus et Grafana tournent dans un namespace `monitoring` séparé, avec les mêmes restrictions de pods que l'application.
+
+```mermaid
+flowchart LR
+    grafana[Grafana] -->|9090| prometheus[Prometheus]
+    prometheus -->|9464, toutes les 10 s| api[API, 3 copies]
+```
+
+- **Port séparé :** l'API publie ses métriques sur le port 9464, jamais sur le port public. Seul Prometheus peut le joindre.
+- **Aucun droit sur Kubernetes :** Prometheus trouve chaque copie grâce au DNS.
+- **Tableau de bord versionné :** la source de données et le tableau de bord sont chargés depuis les fichiers de [`k8s/monitoring/`](k8s/monitoring).
+
+Le tableau de bord montre les copies en marche, le trafic, les erreurs serveur, la latence p95, la répartition de la charge, la mémoire et le CPU.
+
+![Tableau de bord Grafana : trois copies, trafic, erreurs, latence et répartition de la charge](docs/grafana.png)
+
+Sur cette capture, une copie a été supprimée en pleine charge : une quatrième adresse prend le relais dans le graphique de répartition.
 
 ## AWS
 
@@ -188,7 +212,8 @@ Les risques acceptés, leur justification et leur correction en production sont 
 
 - L'environnement AWS est un environnement `dev` : HTTP seulement, base sur une seule zone, conteneurs de l'API en subnets publics.
 - La dernière version du déploiement AWS a été validée statiquement, pas encore sur un compte réel.
-- Le déploiement Kubernetes vise un cluster local à un seul nœud, sans Ingress, TLS ni sauvegarde de la base.
+- Le déploiement Kubernetes vise un cluster local à un seul nœud, sans Ingress, TLS ni sauvegarde de la base. Les métriques sont gardées 24 heures au plus et perdues si Prometheus redémarre.
+- La supervision couvre seulement le déploiement Kubernetes, sans alertes.
 - Checkov analyse uniquement `infra/` ; les manifestes Kubernetes ne sont pas encore analysés dans la CI.
 
 ## Organisation du dépôt
@@ -196,7 +221,7 @@ Les risques acceptés, leur justification et leur correction en production sont 
 ```
 taskflow/
 ├── src/                  API et tests
-├── k8s/                  manifestes Kubernetes
+├── k8s/                  manifestes Kubernetes et supervision
 ├── infra/                Terraform
 ├── .github/              pipeline et Dependabot
 ├── Dockerfile

@@ -1,9 +1,11 @@
 const express = require('express');
+const { measureRequests } = require('./metrics');
 const tasksRouter = require('./routes/tasks');
 
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  app.use(measureRequests);
   app.use(express.json());
 
   app.get('/health', (req, res) => res.json({ status: 'ok' }));

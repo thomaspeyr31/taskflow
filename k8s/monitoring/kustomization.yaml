@@ -1,0 +1,22 @@
+# Supervision, séparée de l'application : kubectl apply -k k8s/monitoring/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - namespace.yaml
+  - prometheus.yaml
+  - grafana.yaml
+  - network-policies.yaml
+# Transforme les fichiers de configuration en ConfigMaps. Leur nom change avec
+# leur contenu : modifier un fichier relance donc le pod concerné.
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - prometheus.yml
+  - name: grafana-provisioning
+    files:
+      - datasource.yml
+      - dashboards.yml
+  - name: grafana-dashboards
+    files:
+      - taskflow.json

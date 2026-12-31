@@ -9,7 +9,8 @@ TaskFlow is a small task-management REST API used to demonstrate how to build, s
 - a hardened, non-root container image;
 - a CI/CD pipeline that tests and scans every change before anything is deployed;
 - modular Terraform for AWS (ECS Fargate, RDS, ALB), with OIDC instead of static keys;
-- a local Kubernetes deployment with restricted pods, RBAC and network policies.
+- a local Kubernetes deployment with restricted pods, RBAC and network policies;
+- monitoring with Prometheus and a versioned Grafana dashboard.
 
 ## Contents
 
@@ -17,6 +18,7 @@ TaskFlow is a small task-management REST API used to demonstrate how to build, s
 - [Quick start](#quick-start)
 - [API](#api)
 - [Kubernetes](#kubernetes)
+- [Monitoring](#monitoring)
 - [AWS](#aws)
 - [CI/CD pipeline](#cicd-pipeline)
 - [Security](#security)
@@ -58,6 +60,7 @@ flowchart LR
 | Database | PostgreSQL 16 |
 | Container | Docker, multi-stage build, non-root user |
 | Orchestration | Kubernetes (kind) locally, ECS Fargate on AWS |
+| Monitoring | Prometheus, Grafana |
 | Infrastructure as Code | Terraform, remote state on S3 with DynamoDB lock |
 | CI/CD | GitHub Actions |
 | Security tooling | npm audit, Checkov, Gitleaks, Trivy, Dependabot |
@@ -109,6 +112,7 @@ Configuration uses environment variables:
 | `DB_USER` | `taskflow` |
 | `DB_PASSWORD` | `taskflow` |
 | `DB_NAME` | `taskflow` |
+| `METRICS_PORT` | not set, metrics disabled |
 
 ## Kubernetes
 
@@ -122,6 +126,26 @@ The [`k8s/`](k8s) directory runs three replicas of the API and a PostgreSQL Stat
 | Secrets | Database password generated at deployment, never committed |
 
 Installation and verification steps are in [k8s/README.md](k8s/README.md).
+
+## Monitoring
+
+Prometheus and Grafana run in a separate `monitoring` namespace, with the same pod restrictions as the application.
+
+```mermaid
+flowchart LR
+    grafana[Grafana] -->|9090| prometheus[Prometheus]
+    prometheus -->|9464, every 10 s| api[API, 3 replicas]
+```
+
+- **Separate port:** the API serves its metrics on port 9464, never on the public port. Only Prometheus can reach it.
+- **No Kubernetes permissions:** Prometheus finds each replica through DNS.
+- **Dashboard as code:** the data source and the dashboard are provisioned from files in [`k8s/monitoring/`](k8s/monitoring).
+
+The dashboard shows the running replicas, traffic, server errors, p95 latency, load distribution, memory and CPU.
+
+![Grafana dashboard: three replicas, traffic, error rate, latency and load distribution](docs/grafana.png)
+
+In this capture, one replica was deleted under load: a fourth address takes over in the load distribution graph.
 
 ## AWS
 
@@ -188,7 +212,8 @@ Accepted risks, their justification and the production remediation are documente
 
 - The AWS environment is a `dev` setup: HTTP only, single-AZ database, API containers in public subnets.
 - The latest version of the AWS deployment has been validated statically, not yet on a live account.
-- The Kubernetes deployment targets a local, single-node cluster, without Ingress, TLS or database backup.
+- The Kubernetes deployment targets a local, single-node cluster, without Ingress, TLS or database backup. Metrics are kept for 24 hours at most and lost when Prometheus restarts.
+- Monitoring covers the Kubernetes deployment only, without alerting.
 - Checkov scans `infra/` only; the Kubernetes manifests are not yet scanned in CI.
 
 ## Project layout
@@ -196,7 +221,7 @@ Accepted risks, their justification and the production remediation are documente
 ```
 taskflow/
 ├── src/                  API and tests
-├── k8s/                  Kubernetes manifests
+├── k8s/                  Kubernetes manifests and monitoring
 ├── infra/                Terraform
 ├── .github/              pipeline and Dependabot
 ├── Dockerfile

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { Client } = require('pg');
 const { createApp } = require('../app');
 const { pool, initSchema } = require('../db');
+const { createMetricsServer } = require('../metrics');
 
 let server;
 let baseUrl;
@@ -127,4 +128,18 @@ test('the API survives a lost database connection', async () => {
 
   const res = await fetch(`${baseUrl}/tasks`);
   assert.equal(res.status, 200);
+});
+
+test('metrics group requests by route and stay off the public port', async () => {
+  await fetch(`${baseUrl}/tasks/123456`, { method: 'PUT' });
+
+  const metricsServer = createMetricsServer();
+  await new Promise((resolve) => metricsServer.listen(0, resolve));
+  const { port } = metricsServer.address();
+  const body = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+  await new Promise((resolve) => metricsServer.close(resolve));
+
+  assert.match(body, /route="\/tasks\/:id",status="404"/);
+  assert.doesNotMatch(body, /123456/);
+  assert.equal((await fetch(`${baseUrl}/metrics`)).status, 404);
 });
