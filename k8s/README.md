@@ -1,35 +1,113 @@
 # TaskFlow on Kubernetes
 
-🇫🇷 [Version française](#en-français)
+[Version française](#en-français)
 
-Runs the TaskFlow API and its PostgreSQL database on a local [kind](https://kind.sigs.k8s.io/) cluster, with security controls applied to every layer. The AWS deployment (ECS Fargate) in [`infra/`](../infra) is independent and unchanged.
+Runs three replicas of the TaskFlow API and its PostgreSQL database on a local [kind](https://kind.sigs.k8s.io/) cluster, with security controls at every layer. The AWS deployment in [`infra/`](../infra) is independent.
 
-| Control | How | File |
+| Control | Implementation | File |
 |---|---|---|
-| No root, no privileges | `restricted` Pod Security Standard enforced on the namespace; read-only filesystem, all capabilities dropped | `00-namespace.yaml`, `20-database.yaml`, `30-api.yaml` |
-| Least privilege | API and database have no Kubernetes permissions and no mounted token; a read-only role cannot read Secrets | `10-rbac.yaml` |
+| Pod hardening | `restricted` Pod Security Standard on the namespace, read-only filesystem, all capabilities dropped | `00-namespace.yaml`, `20-database.yaml`, `30-api.yaml` |
+| Least privilege | No Kubernetes permissions or token for the API and the database; a read-only role that cannot read Secrets | `10-rbac.yaml` |
 | Network isolation | Deny by default; only labelled clients reach the API, only the API reaches the database | `40-network-policies.yaml` |
-| No password in Git | The database Secret is generated at deployment time | command below |
+| Secrets | Database password generated at deployment, never committed | |
+
+## Deploy
+
+Requires Docker, kind and kubectl. Run from the repository root.
 
 ```bash
+# Build the image and load it into a new cluster
 docker build -t taskflow-api:1.0.0 .
 kind create cluster --config k8s/kind-cluster.yaml
 kind load docker-image taskflow-api:1.0.0 --name taskflow
+
+# Deploy
 kubectl apply -f k8s/00-namespace.yaml
 kubectl -n taskflow create secret generic taskflow-db --from-literal=password="$(openssl rand -hex 24)"
 kubectl apply -k k8s/
-kubectl -n taskflow port-forward svc/taskflow-api 8080:80   # http://localhost:8080/health
+kubectl -n taskflow rollout status deployment/taskflow-api
+
+# Open http://localhost:8080/health
+kubectl -n taskflow port-forward svc/taskflow-api 8080:80
 ```
 
-**Known limits:** single node, single database instance without backup, no TLS or Ingress. Secrets are passed as environment variables and images are not pinned by digest.
+## Verify
+
+Start the two test clients first: `kubectl apply -f k8s/tests/`
+
+| Check | Command | Expected result |
+|---|---|---|
+| Self-healing | `kubectl -n taskflow delete pod -l app=taskflow-api` | The three pods are recreated and the tasks are kept |
+| Pod hardening | `kubectl -n taskflow run root-test --image=nginx` | Rejected by the `restricted` profile |
+| Allowed client | `kubectl -n taskflow exec client-autorise -- wget -qO- -T 5 http://taskflow-api/health` | `{"status":"ok"}` |
+| Unknown client | `kubectl -n taskflow exec client-inconnu -- wget -qO- -T 5 http://taskflow-api/health` | Fails: the network policies block it |
+| Least privilege | `kubectl -n taskflow auth can-i get secrets --as=system:serviceaccount:taskflow:taskflow-viewer` | `no` |
+
+## Clean up
+
+```bash
+kind delete cluster --name taskflow
+```
+
+This deletes the cluster and its data.
+
+## Known limits
+
+Single node, one database instance without backup, no Ingress or TLS. Secrets are passed as environment variables and images are not pinned by digest.
+
+---
 
 ## En français
 
-Fait tourner l'API TaskFlow et sa base PostgreSQL sur un cluster [kind](https://kind.sigs.k8s.io/) local. Le déploiement AWS (ECS Fargate) de [`infra/`](../infra) est indépendant et reste inchangé.
+Fait tourner trois copies de l'API TaskFlow et sa base PostgreSQL sur un cluster [kind](https://kind.sigs.k8s.io/) local, avec des contrôles de sécurité à chaque couche. Le déploiement AWS de [`infra/`](../infra) est indépendant.
 
-- **Ni root ni privilèges :** profil `restricted` imposé, système de fichiers en lecture seule, capacités retirées.
-- **Moindre privilège :** l'API et la base n'ont aucun droit sur Kubernetes ; le rôle de lecture ne voit pas les Secrets.
-- **Réseau fermé par défaut :** seuls les clients autorisés joignent l'API, et seule l'API joint la base.
-- **Aucun mot de passe dans Git :** le Secret est généré au déploiement.
+| Contrôle | Mise en œuvre | Fichier |
+|---|---|---|
+| Durcissement des pods | Profil `restricted` imposé au namespace, système de fichiers en lecture seule, capacités retirées | `00-namespace.yaml`, `20-database.yaml`, `30-api.yaml` |
+| Moindre privilège | Ni droits Kubernetes ni jeton pour l'API et la base ; un rôle de lecture qui ne voit pas les Secrets | `10-rbac.yaml` |
+| Isolation réseau | Tout est refusé par défaut ; seuls les clients autorisés joignent l'API, seule l'API joint la base | `40-network-policies.yaml` |
+| Secrets | Mot de passe de la base généré au déploiement, jamais commité | |
 
-**Limites connues :** un seul nœud, une seule base sans sauvegarde, ni TLS ni Ingress. Les secrets passent par des variables d'environnement et les images ne sont pas figées par empreinte.
+### Déployer
+
+Nécessite Docker, kind et kubectl. À lancer depuis la racine du dépôt.
+
+```bash
+# Construire l'image et la charger dans un nouveau cluster
+docker build -t taskflow-api:1.0.0 .
+kind create cluster --config k8s/kind-cluster.yaml
+kind load docker-image taskflow-api:1.0.0 --name taskflow
+
+# Déployer
+kubectl apply -f k8s/00-namespace.yaml
+kubectl -n taskflow create secret generic taskflow-db --from-literal=password="$(openssl rand -hex 24)"
+kubectl apply -k k8s/
+kubectl -n taskflow rollout status deployment/taskflow-api
+
+# Ouvrir http://localhost:8080/health
+kubectl -n taskflow port-forward svc/taskflow-api 8080:80
+```
+
+### Vérifier
+
+Démarrer d'abord les deux clients de test : `kubectl apply -f k8s/tests/`
+
+| Vérification | Commande | Résultat attendu |
+|---|---|---|
+| Réparation automatique | `kubectl -n taskflow delete pod -l app=taskflow-api` | Les trois pods sont recréés et les tâches conservées |
+| Durcissement des pods | `kubectl -n taskflow run root-test --image=nginx` | Refusé par le profil `restricted` |
+| Client autorisé | `kubectl -n taskflow exec client-autorise -- wget -qO- -T 5 http://taskflow-api/health` | `{"status":"ok"}` |
+| Client inconnu | `kubectl -n taskflow exec client-inconnu -- wget -qO- -T 5 http://taskflow-api/health` | Échec : les règles réseau le bloquent |
+| Moindre privilège | `kubectl -n taskflow auth can-i get secrets --as=system:serviceaccount:taskflow:taskflow-viewer` | `no` |
+
+### Nettoyer
+
+```bash
+kind delete cluster --name taskflow
+```
+
+Cette commande supprime le cluster et ses données.
+
+### Limites connues
+
+Un seul nœud, une seule base sans sauvegarde, ni Ingress ni TLS. Les secrets passent par des variables d'environnement et les images ne sont pas figées par empreinte.

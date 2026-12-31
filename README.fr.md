@@ -2,91 +2,75 @@
 
 [![pipeline](https://github.com/thomaspeyr31/taskflow/actions/workflows/pipeline.yml/badge.svg)](https://github.com/thomaspeyr31/taskflow/actions/workflows/pipeline.yml)
 
-🇬🇧 [English version](README.md)
+[English version](README.md)
 
-Une petite API REST de gestion de tâches, prétexte pour démontrer un **déploiement AWS propre et reproductible, en Infrastructure as Code avec CI/CD**.
+TaskFlow est une petite API REST de gestion de tâches qui sert à montrer comment construire, sécuriser et déployer un service. L'application est volontairement minimale ; l'intérêt du projet est ce qui l'entoure :
 
-L'application est volontairement minimale (un CRUD de tâches). L'intérêt du projet est tout ce qui l'entoure : la conteneurisation, un Terraform découpé en modules sur AWS (VPC → RDS → ECS Fargate derrière un ALB), un état distant, et un pipeline GitHub Actions qui teste, scanne, construit, planifie et déploie.
+- une image de conteneur durcie, exécutée sans root ;
+- un pipeline CI/CD qui teste et analyse chaque changement avant tout déploiement ;
+- un code Terraform modulaire pour AWS (ECS Fargate, RDS, ALB), avec OIDC à la place de clés statiques ;
+- un déploiement Kubernetes local avec pods restreints, RBAC et règles réseau.
 
----
+## Sommaire
+
+- [Architecture](#architecture)
+- [Démarrage rapide](#démarrage-rapide)
+- [API](#api)
+- [Kubernetes](#kubernetes)
+- [AWS](#aws)
+- [Pipeline CI/CD](#pipeline-cicd)
+- [Sécurité](#sécurité)
+- [Limites connues](#limites-connues)
+- [Organisation du dépôt](#organisation-du-dépôt)
 
 ## Architecture
 
+La même image tourne à trois endroits : Docker Compose pour le développement, Kubernetes pour le cluster local et ECS Fargate sur AWS. Les déploiements Kubernetes et AWS sont indépendants.
+
 ```mermaid
 flowchart LR
-    user([Client]) -->|HTTP :80| alb
+    client([Client]) -->|HTTP| alb
 
-    subgraph aws[AWS · eu-west-3]
-        subgraph vpc[VPC]
-            subgraph pub[Public subnets · 2 AZ]
-                alb[Application Load Balancer]
-                ecs[ECS Fargate tasks<br/>Node.js API]
-            end
-            subgraph priv[Private subnets]
-                rds[(RDS PostgreSQL)]
-            end
+    subgraph aws[AWS, eu-west-3]
+        subgraph pub[Subnets publics, 2 AZ]
+            alb[Application Load Balancer]
+            ecs[ECS Fargate<br/>API Node.js]
+        end
+        subgraph priv[Subnets privés, 2 AZ]
+            rds[(RDS PostgreSQL)]
         end
         ecr[ECR]
-        sm[Secrets Manager<br/>DB credentials]
+        sm[Secrets Manager]
         logs[CloudWatch Logs]
-        state[(S3 state + DynamoDB lock)]
     end
 
-    alb -->|container port<br/>SG: ALB only| ecs
-    ecs -->|5432<br/>SG: ECS only| rds
-    ecs -. pulls image .-> ecr
-    ecs -. reads secret .-> sm
-    ecs -. logs .-> logs
-
-    gha[GitHub Actions] -->|OIDC, no static keys| role[IAM CI role]
-    role -->|push scanned image| ecr
-    role -->|terraform plan / apply| state
+    alb -->|depuis l'ALB seulement| ecs
+    ecs -->|depuis ECS seulement| rds
+    ecr -. image .-> ecs
+    sm -. identifiants .-> ecs
+    ecs -. journaux .-> logs
+    gha[GitHub Actions] -->|rôle OIDC| aws
 ```
-
-Les security groups chaînent les couches : seul l'ALB peut joindre les conteneurs, et seuls les conteneurs peuvent joindre la base. Voir [SECURITY.md](SECURITY.md) pour ce qui est volontairement simplifié dans l'environnement `dev`.
-
----
-
-## Stack
 
 | Couche | Technologie |
 |--------|-------------|
 | API | Node.js 26, Express 5 |
 | Base de données | PostgreSQL 16 |
-| Conteneur | Docker (multi-étapes, exécution sans root) |
-| Infrastructure | Terraform (modulaire) sur AWS |
-| Calcul | ECS Fargate derrière un Application Load Balancer |
-| État Terraform | S3 (chiffré, versionné) + verrou DynamoDB |
-| CI/CD | GitHub Actions (OIDC → AWS, aucune clé statique) |
-| Sécurité | npm audit, Checkov (IaC), Gitleaks (secrets), Trivy (image), Dependabot |
+| Conteneur | Docker, construction multi-étapes, utilisateur non root |
+| Orchestration | Kubernetes (kind) en local, ECS Fargate sur AWS |
+| Infrastructure as Code | Terraform, état distant sur S3 avec verrou DynamoDB |
+| CI/CD | GitHub Actions |
+| Outils de sécurité | npm audit, Checkov, Gitleaks, Trivy, Dependabot |
 
----
+## Démarrage rapide
 
-## API
-
-| Méthode | Route | Description |
-|---------|-------|-------------|
-| `GET` | `/health` | Vérification de vie → `{ "status": "ok" }` |
-| `GET` | `/tasks` | Lister les tâches |
-| `POST` | `/tasks` | Créer une tâche — corps `{ "title": "..." }` |
-| `PUT` | `/tasks/:id` | Marquer une tâche comme faite |
-| `DELETE` | `/tasks/:id` | Supprimer une tâche |
-
-Format d'une tâche : `{ id, title, done, created_at }`. Le schéma est créé automatiquement au démarrage (`initSchema` dans `src/db.js`).
-
----
-
-## Lancement en local
-
-### Avec Docker Compose (recommandé)
-
-Démarre l'API et une base Postgres ensemble :
+Nécessite Docker.
 
 ```bash
 docker compose up --build
 ```
 
-API disponible sur <http://localhost:3000>. Postgres est exposé sur le port `5433` de l'hôte.
+L'API écoute sur <http://localhost:3000> :
 
 ```bash
 curl http://localhost:3000/health
@@ -94,124 +78,128 @@ curl -X POST http://localhost:3000/tasks -H 'Content-Type: application/json' -d 
 curl http://localhost:3000/tasks
 ```
 
-### Sans Docker
-
-Nécessite un PostgreSQL local :
+Pour lancer les tests, avec Node.js 24 ou plus récent et la base de Compose démarrée :
 
 ```bash
-cp .env.example .env       # adapter les DB_* si besoin
 npm ci
-npm run dev                # node --watch
+DB_PORT=5433 npm test
 ```
 
----
+Les tests suppriment les tâches présentes dans cette base.
 
-## Tests
+## API
 
-```bash
-npm test
-```
+| Méthode | Route | Description | Succès |
+|---------|-------|-------------|--------|
+| `GET` | `/health` | Vérification de vie | `200` |
+| `GET` | `/tasks` | Lister les tâches | `200` |
+| `POST` | `/tasks` | Créer une tâche, corps `{ "title": "..." }` | `201` |
+| `PUT` | `/tasks/:id` | Marquer une tâche comme faite | `200` |
+| `DELETE` | `/tasks/:id` | Supprimer une tâche | `204` |
 
-Lance le test runner intégré de Node (`src/__tests__/`) sur une vraie base Postgres. En CI, un conteneur Postgres de service est démarré pour cette étape.
+Une tâche a la forme `{ id, title, done, created_at }`. Une entrée invalide renvoie `400`, une tâche inconnue `404`. La table est créée au démarrage.
 
----
+La configuration passe par des variables d'environnement :
 
-## Configuration
+| Variable | Défaut |
+|----------|--------|
+| `PORT` | `3000` |
+| `DB_HOST` | `localhost` |
+| `DB_PORT` | `5432` |
+| `DB_USER` | `taskflow` |
+| `DB_PASSWORD` | `taskflow` |
+| `DB_NAME` | `taskflow` |
 
-Variables d'environnement (voir `.env.example`) :
+## Kubernetes
 
-| Variable | Défaut | Description |
-|----------|--------|-------------|
-| `PORT` | `3000` | Port d'écoute de l'API |
-| `DB_HOST` | `localhost` | Hôte Postgres |
-| `DB_PORT` | `5432` | Port Postgres |
-| `DB_USER` | `taskflow` | Utilisateur Postgres |
-| `DB_PASSWORD` | `taskflow` | Mot de passe Postgres |
-| `DB_NAME` | `taskflow` | Nom de la base |
+Le dossier [`k8s/`](k8s) fait tourner trois copies de l'API et un StatefulSet PostgreSQL sur un cluster [kind](https://kind.sigs.k8s.io/) local.
 
----
+| Contrôle | Mise en œuvre |
+|----------|---------------|
+| Durcissement des pods | Profil Pod Security `restricted`, système de fichiers en lecture seule, aucune capacité Linux |
+| Moindre privilège | Aucun jeton d'API dans les pods ; un rôle de lecture qui ne voit pas les Secrets |
+| Isolation réseau | Tout trafic refusé par défaut, puis ouvert flux par flux |
+| Secrets | Mot de passe de la base généré au déploiement, jamais commité |
 
-## Infrastructure (AWS / Terraform)
+L'installation et les vérifications sont décrites dans [k8s/README.md](k8s/README.md#en-français).
+
+## AWS
 
 ```
 infra/
-├── bootstrap/        # une seule fois : backend d'état distant S3 + DynamoDB
-├── bootstrap-ci/     # une seule fois : rôle OIDC GitHub (prérequis CI)
+├── bootstrap/        une seule fois : bucket S3 et table DynamoDB pour l'état distant
+├── bootstrap-ci/     une seule fois : rôle IAM pris par GitHub Actions via OIDC
 ├── modules/
-│   ├── network/      # VPC, subnets publics/privés, security groups
-│   ├── database/     # RDS Postgres + identifiants dans Secrets Manager
-│   └── compute/      # ECR, cluster/service ECS Fargate, ALB
+│   ├── network/      VPC, subnets, security groups
+│   ├── database/     RDS PostgreSQL, identifiants dans Secrets Manager
+│   └── compute/      ECR, ECS Fargate, load balancer
 └── environments/
-    └── dev/          # assemble les modules pour l'environnement de dev
+    └── dev/          assemble les modules
 ```
 
-### Première mise en place
+> **Coût :** ces étapes créent des ressources AWS payantes.
 
-Terraform ne peut pas gérer le backend qui stocke son propre état : il est donc créé à part, **une fois par compte AWS** :
+1. Créer l'état distant et le rôle de la CI, une fois par compte AWS :
 
-```bash
-export AWS_REGION=eu-west-3
-cd infra/bootstrap     && ./create-backend.sh   # bucket S3 d'état + verrou DynamoDB
-cd ../bootstrap-ci     && terraform init && terraform apply   # rôle OIDC
-```
+   ```bash
+   export AWS_REGION=eu-west-3
+   (cd infra/bootstrap && ./create-backend.sh)
+   cd infra/bootstrap-ci
+   terraform init
+   terraform apply -var="github_owner=<owner>" -var="github_repo=taskflow"
+   ```
 
-Détails dans [`infra/bootstrap/README.md`](infra/bootstrap/README.md) et [`infra/bootstrap-ci/README.md`](infra/bootstrap-ci/README.md).
+2. Dans le dépôt GitHub, créer l'environnement `dev` et ces variables Actions :
 
-### Déployer l'environnement de dev
+   | Variable | Valeur |
+   |----------|--------|
+   | `AWS_ROLE_ARN` | sortie `role_arn` de l'étape précédente |
+   | `AWS_ENABLED` | `true` |
 
-```bash
-cd infra/environments/dev
-terraform init
-terraform plan  -var "container_image=<ecr-repo>:<tag>"
-terraform apply -var "container_image=<ecr-repo>:<tag>"
-```
+3. Pousser sur `main`. Le pipeline construit, analyse et déploie l'image.
 
-Sorties utiles : `alb_dns_name` (URL publique de l'API), `ecr_repository_url`, `ecs_cluster_name`, `ecs_service_name`.
-
----
+Pour supprimer l'environnement, lancer `terraform init` puis `terraform destroy` dans `infra/environments/dev`. Détails : [bootstrap](infra/bootstrap/README.md), [bootstrap-ci](infra/bootstrap-ci/README.md).
 
 ## Pipeline CI/CD
 
-`.github/workflows/pipeline.yml` s'exécute à chaque push ou PR sur `main` et s'authentifie auprès d'AWS via **OIDC** (aucun identifiant longue durée) :
+[`pipeline.yml`](.github/workflows/pipeline.yml) s'exécute à chaque pull request et à chaque push sur `main`.
 
-1. **test** — audite les dépendances de production (`npm audit`), puis lance les tests de l'API sur un conteneur Postgres de service.
-2. **security-iac** — scanne le code Terraform avec Checkov. Le rapport complet est publié dans l'onglet Security ; le job échoue sur toute anomalie absente de la baseline validée (voir [SECURITY.md](SECURITY.md)).
-3. **security-secrets** — scanne tout l'historique git avec Gitleaks ; une clé, un jeton ou un mot de passe commité fait échouer le pipeline.
-4. **build** — construit l'image Docker et la scanne avec Trivy (échec sur une vulnérabilité HIGH/CRITICAL corrigeable). Ne s'exécute que si tous les jobs précédents réussissent.
-5. **plan** — *sur les pull requests* : `terraform plan` publié en commentaire de la PR.
-6. **deploy** — *sur push vers `main`* : pousse l'image vérifiée sur ECR (taguée avec le SHA du commit + `latest`), lance `terraform apply` avec cette image, puis attend la stabilisation du service ECS.
+| Job | Rôle | Exécution |
+|-----|------|-----------|
+| `test` | Audit des dépendances, puis tests de l'API sur PostgreSQL | Toujours |
+| `security-iac` | Checkov sur le code Terraform | Toujours |
+| `security-secrets` | Gitleaks sur tout l'historique Git | Toujours |
+| `build` | Construction de l'image et analyse Trivy | Si les jobs précédents réussissent |
+| `plan` | `terraform plan` publié sur la pull request | Pull requests, si `AWS_ENABLED` vaut `true` |
+| `deploy` | Envoi de l'image analysée, puis `terraform apply` | `main`, si `AWS_ENABLED` vaut `true` |
 
-**plan** et **deploy** sont ignorés tant que la variable de dépôt `AWS_ENABLED` ne vaut pas `true`. Les tests et les scans ne demandent aucun compte AWS et ne coûtent rien.
+Sans `AWS_ENABLED`, les tests et les analyses tournent sans compte AWS et rien n'est déployé.
 
-Les GitHub Actions sont figées par SHA de commit : un tag détourné ne peut pas changer le code exécuté par le pipeline.
+## Sécurité
 
-Dependabot propose chaque semaine les mises à jour des paquets npm, de l'image Docker de base et des GitHub Actions.
+- **Aucune clé AWS statique :** GitHub Actions obtient des identifiants temporaires via OIDC.
+- **Rôle CI limité :** les droits IAM couvrent seulement les rôles du projet, et les principaux services sont restreints à une région.
+- **Contrôles bloquants :** une nouvelle mauvaise configuration, un secret exposé ou une vulnérabilité haute ou critique corrigeable arrête le pipeline.
+- **Actions figées :** les GitHub Actions sont référencées par SHA de commit et mises à jour par Dependabot.
 
-Les risques volontairement acceptés dans l'environnement `dev` (HTTP sans TLS, tâches en subnet public, clés gérées par AWS…) et leur correction en production sont détaillés dans [SECURITY.md](SECURITY.md).
+Les risques acceptés, leur justification et leur correction en production sont décrits dans [SECURITY.md](SECURITY.md) (en anglais).
 
-### Réglages GitHub nécessaires
+## Limites connues
 
-| Type | Nom | Rôle |
-|------|-----|------|
-| Variable | `AWS_ENABLED` | `true` pour lancer plan et deploy (**crée des ressources AWS payantes**) |
-| Variable | `AWS_ROLE_ARN` | Rôle IAM assumé via OIDC (créé par `bootstrap-ci`) |
-| Environnement | `dev` | Contrôle le job de déploiement |
-
----
+- L'environnement AWS est un environnement `dev` : HTTP seulement, base sur une seule zone, conteneurs de l'API en subnets publics.
+- La dernière version du déploiement AWS a été validée statiquement, pas encore sur un compte réel.
+- Le déploiement Kubernetes vise un cluster local à un seul nœud, sans Ingress, TLS ni sauvegarde de la base.
+- Checkov analyse uniquement `infra/` ; les manifestes Kubernetes ne sont pas encore analysés dans la CI.
 
 ## Organisation du dépôt
 
 ```
 taskflow/
-├── src/                 # API Express
-│   ├── index.js         # point d'entrée (schéma + écoute)
-│   ├── app.js           # fabrique de l'app, routes, gestion d'erreurs
-│   ├── db.js            # pool pg + création du schéma
-│   ├── routes/tasks.js  # routes CRUD
-│   └── __tests__/       # tests de l'API
-├── infra/               # Terraform (voir plus haut)
-├── .github/             # pipeline CI/CD + Dependabot
-├── Dockerfile           # multi-étapes, sans root
-├── docker-compose.yml   # API + Postgres en local
-└── .env.example
+├── src/                  API et tests
+├── k8s/                  manifestes Kubernetes
+├── infra/                Terraform
+├── .github/              pipeline et Dependabot
+├── Dockerfile
+├── docker-compose.yml
+└── SECURITY.md
 ```
