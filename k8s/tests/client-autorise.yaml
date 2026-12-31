@@ -1,0 +1,26 @@
+# Pod de test AVEC le label attendu : il doit pouvoir joindre l'API.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client-autorise
+  namespace: taskflow
+  labels:
+    access: taskflow-api
+    test: reseau
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: client
+      image: taskflow-api:1.0.0 # déjà dans le cluster, contient wget
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]

@@ -1,0 +1,11 @@
+# Espace isolé pour TaskFlow.
+# Les labels "pod-security" activent le profil "restricted" : Kubernetes refuse
+# tout pod qui tourne en root ou qui demande des privilèges.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taskflow
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

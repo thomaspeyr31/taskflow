@@ -1,0 +1,51 @@
+# Identités. Ni l'API ni la base n'ont besoin de parler à Kubernetes :
+# leur compte n'a aucun droit et aucun jeton n'est monté dans les pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskflow-api
+  namespace: taskflow
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskflow-db
+  namespace: taskflow
+automountServiceAccountToken: false
+---
+# Compte de lecture seule, pour quelqu'un qui surveille l'application.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskflow-viewer
+  namespace: taskflow
+automountServiceAccountToken: false
+---
+# Moindre privilège : lire l'état et les logs, mais pas les Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: taskflow-viewer
+  namespace: taskflow
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: taskflow-viewer
+  namespace: taskflow
+subjects:
+  - kind: ServiceAccount
+    name: taskflow-viewer
+    namespace: taskflow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: taskflow-viewer
