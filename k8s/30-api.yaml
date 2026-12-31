@@ -15,6 +15,24 @@ spec:
       port: 80
       targetPort: http
 ---
+# Sans adresse propre (clusterIP: None) : le DNS renvoie l'adresse de chaque
+# copie, pour que Prometheus les interroge une par une.
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskflow-api-metrics
+  namespace: taskflow
+  labels:
+    app: taskflow-api
+spec:
+  clusterIP: None
+  selector:
+    app: taskflow-api
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: metrics
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,14 +69,18 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: taskflow-api:1.0.0
+          image: taskflow-api:1.1.0
           imagePullPolicy: IfNotPresent # image chargée à la main dans kind
           ports:
             - name: http
               containerPort: 3000
+            - name: metrics
+              containerPort: 9464
           env:
             - name: PORT
               value: "3000"
+            - name: METRICS_PORT # port séparé, réservé à Prometheus
+              value: "9464"
             - name: DB_HOST
               value: taskflow-db
             - name: DB_PORT

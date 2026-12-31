@@ -16,7 +16,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: client
-      image: taskflow-api:1.0.0 # déjà dans le cluster, contient wget
+      image: taskflow-api:1.1.0 # déjà dans le cluster, contient wget
       command: ["sleep", "3600"]
       securityContext:
         allowPrivilegeEscalation: false
