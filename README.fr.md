@@ -51,7 +51,7 @@ Les security groups chaînent les couches : seul l'ALB peut joindre les conteneu
 
 | Couche | Technologie |
 |--------|-------------|
-| API | Node.js 20, Express |
+| API | Node.js 26, Express 5 |
 | Base de données | PostgreSQL 16 |
 | Conteneur | Docker (multi-étapes, exécution sans root) |
 | Infrastructure | Terraform (modulaire) sur AWS |

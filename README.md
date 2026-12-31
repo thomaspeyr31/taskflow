@@ -60,7 +60,7 @@ is deliberately simplified in this `dev` environment.
 
 | Layer | Tech |
 |-------|------|
-| API | Node.js 20, Express |
+| API | Node.js 26, Express 5 |
 | Database | PostgreSQL 16 |
 | Container | Docker (multi-stage, non-root runtime) |
 | Infrastructure | Terraform (modular) on AWS |
