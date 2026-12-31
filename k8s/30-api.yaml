@@ -1,4 +1,4 @@
-# L'API TaskFlowqqqux copies identiques derrière un Service.
+# L'API TaskFlow : trois copies identiques derrière un Service.
 apiVersion: v1
 kind: Service
 metadata:
